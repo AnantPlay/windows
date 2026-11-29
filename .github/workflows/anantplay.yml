@@ -79,7 +79,7 @@ jobs:
         run: |
           cmake -S windows -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ \
             -DWINAPK_JNI_INCLUDE="$(cygpath -u "$JAVA_HOME")/include" -DWINAPK_ARM64_JIT=ON \
-            -DWINAPK_VERSION="anantplay-$VER"
+            -DWINAPK_VERSION="v1.0.0+anantplay-$VER"
           cmake --build build
       - uses: actions/cache@v4
         with:

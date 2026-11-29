@@ -203,6 +203,38 @@ void env_settle(HRESULT hr, ICoreWebView2Environment* environment) {
     for (auto& w : waiters) w(g_environment.get());
 }
 
+// Android's WebView keeps a page and all its frames in one renderer: it has no site isolation, so
+// WebViewClient.shouldInterceptRequest sees every frame's requests. WebView2 puts a cross-site iframe in
+// a renderer of its own, and WebResourceRequested is not raised for that renderer's requests (with the
+// legacy filter or ICoreWebView2_22's request source kinds alike): an iframe's player and its ads never
+// reached the app, so the app could neither block an ad host there nor see a player's playlist. Frames
+// share their page's renderer here, as on a device. The loader reads its browser arguments from
+// WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS when the environment has no options; whatever a launcher put
+// there (a proxy) is kept, and a --disable-features it set gets these features added rather than a
+// second switch, which would replace it.
+void add_browser_arguments() {
+    constexpr wchar_t kVar[] = L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+    constexpr wchar_t kFeatures[] = L"--disable-features=";
+    const std::wstring features = L"IsolateOrigins,site-per-process";
+    std::wstring args;
+    if (const DWORD n = GetEnvironmentVariableW(kVar, nullptr, 0)) {
+        args.resize(n);
+        args.resize(GetEnvironmentVariableW(kVar, &args[0], n));
+    }
+    if (args.find(L"--disable-site-isolation-trials") == std::wstring::npos) {
+        args += (args.empty() ? L"" : L" ") + std::wstring(L"--disable-site-isolation-trials");
+    }
+    const size_t at = args.find(kFeatures);
+    if (at == std::wstring::npos) {
+        args += L" " + std::wstring(kFeatures) + features;
+    } else if (args.find(L"site-per-process", at) == std::wstring::npos) {
+        const size_t end = args.find(L' ', at);
+        args.insert(end == std::wstring::npos ? args.size() : end, L"," + features);
+    }
+    SetEnvironmentVariableW(kVar, args.c_str());
+    std::fprintf(stderr, "[win.apk] webview2: browser arguments %s\n", narrow(args).c_str());
+}
+
 }  // namespace
 
 bool available() {
@@ -263,6 +295,7 @@ void with_environment(const std::wstring& folder, std::function<void(ICoreWebVie
             return S_OK;
         });
     std::fprintf(stderr, "[win.apk] webview2: user data in %s\n", narrow(folder).c_str());
+    add_browser_arguments();
     g_env_asked = GetTickCount64();
     const HRESULT hr = g_create_environment(nullptr, folder.c_str(), nullptr, done.get());
     if (FAILED(hr)) env_settle(hr, nullptr);

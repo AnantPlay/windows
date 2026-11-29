@@ -54,7 +54,7 @@ jobs:
           ver="${{ inputs.anantplay }}"
           [ -n "$ver" ] || ver=$(gh release view -R AnantPlay/android --json tagName -q .tagName | sed 's/^v//')
           echo "VER=$ver" >> "$GITHUB_ENV"
-          # Not under build/: the runtime's build steps clear what they do not know there
+          # Not build/anantplay: anantplay/build.sh starts by removing build/AnantPlay, the same folder on Windows
           mkdir -p apk/lib/x86_64
           cd apk
           gh release download "v$ver" -R AnantPlay/android -p "AnantPlay-TV-v$ver.apk" -O AnantPlay.apk

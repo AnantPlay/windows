@@ -3,8 +3,9 @@
 //
 // The APK is the one installed next to this program, or a newer one an earlier launch fetched (update\AnantPlay.apk):
 // AnantPlay updates itself without a new installer (update.ps1) unless a release needs a newer runtime.
-// Build: clang -O2 -municode -mwindows -DANANTPLAY_VERSION=L\"2.26.0\" launcher.c launcher.res -o AnantPlay.exe
+// Build: clang -O2 -municode -mwindows -DANANTPLAY_VERSION=L\"2.26.0\" launcher.c launcher.res -lws2_32 -o AnantPlay.exe
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -51,6 +52,22 @@ static BOOL start(wchar_t *cmd, HANDLE log) {
     return TRUE;
 }
 
+// A free port on this PC, or 0.
+static int freePort(void) {
+    WSADATA w;
+    if (WSAStartup(MAKEWORD(2, 2), &w)) return 0;
+    int port = 0, n = sizeof(struct sockaddr_in);
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s != INVALID_SOCKET && !bind(s, (struct sockaddr *) &a, sizeof a) && !getsockname(s, (struct sockaddr *) &a, &n))
+        port = ntohs(a.sin_port);
+    if (s != INVALID_SOCKET) closesocket(s);
+    WSACleanup();
+    return port;
+}
+
 static void say(HANDLE log, const wchar_t *fmt, ...) {
     wchar_t w[2048];
     char u[4096];
@@ -91,6 +108,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR args, int show) {
     // A window the shape of a PC screen: the runtime fits it to the screen and remembers what the user makes of it.
     // Kept if already set (to experiment).
     if (!GetEnvironmentVariableW(L"WINAPK_PHONE_SIZE", NULL, 0)) SetEnvironmentVariableW(L"WINAPK_PHONE_SIZE", L"1280x720");
+
+    // The web pages' proxy. WebView2 takes one for good when it starts, and AnantPlay changes its pages' way out whenever
+    // WARP starts, stops or skips a site: so WebView2 goes through a relay in the runtime (WinApkProxyRelay) that passes
+    // each connection to WARP or straight out, as AnantPlay last said. Your own network never goes through it.
+    int port = freePort();
+    if (port) {
+        wchar_t v[16], browser[512];
+        swprintf(v, 16, L"%d", port);
+        swprintf(browser, 512, L"--proxy-server=http://127.0.0.1:%d --proxy-bypass-list=<local>;localhost;127.0.0.0/8;"
+                 L"10.0.0.0/8;172.16.0.0/12;192.168.0.0/16;169.254.0.0/16;*.local", port);
+        SetEnvironmentVariableW(L"WINAPK_WEBVIEW_PROXY_PORT", v);
+        SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", browser);
+    }
 
     // A newer APK fetched by an earlier launch is the one to run. One that is not newer than the installed one (a new
     // AnantPlay for Windows was installed over this one) is thrown away. Both are named AnantPlay.apk: the runtime

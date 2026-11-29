@@ -25,7 +25,7 @@ EOF
 printf '#define VER_COMMA %d,%d,%d,0\n#define VER_TEXT "%s"\n' "$A" "$B" "$C" "$VER" > "$WORK/ver.h"
 cp anantplay/launcher.rc anantplay/icon.ico "$WORK/"
 (cd "$WORK" && windres -I . launcher.rc -O coff -o launcher.res)
-clang -O2 -Wall -municode -mwindows -DANANTPLAY_VERSION="L\"$VER\"" anantplay/launcher.c "$WORK/launcher.res" -o "$OUT/AnantPlay.exe"
+clang -O2 -Wall -municode -mwindows -DANANTPLAY_VERSION="L\"$VER\"" anantplay/launcher.c "$WORK/launcher.res" -lws2_32 -o "$OUT/AnantPlay.exe"
 echo "Staged: $OUT ($(du -sh "$OUT" | cut -f1))"
 
 cp "$APK" build/AnantPlay-Windows.apk

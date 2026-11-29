@@ -60,6 +60,11 @@ jobs:
           git clone -q --depth 1 --branch "v$ver" https://github.com/AnantPlay/android android
           (cd android/warp && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o ../../lib/x86_64/libwarp.so .)
           python -c "import zipfile; zipfile.ZipFile('AnantPlay.apk', 'a').write('lib/x86_64/libwarp.so', compress_type=zipfile.ZIP_STORED)"
+      - name: Test the WebView proxy relay
+        shell: bash
+        run: |
+          "$JAVA_HOME/bin/javac" -d build/relay-test runtime/java/android/webkit/WinApkProxyRelay.java windows/test/java/WinApkProxyRelayTest.java
+          "$JAVA_HOME/bin/java" -cp build/relay-test android.webkit.WinApkProxyRelayTest
       # The graphics DLL from AOSP 14's sources (as in ci.yml).
       - uses: actions/cache@v4
         with:

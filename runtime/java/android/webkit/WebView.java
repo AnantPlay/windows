@@ -60,6 +60,11 @@ public class WebView extends android.widget.AbsoluteLayout
     private FindListener findListener;
     private PictureListener pictureListener;
     private final Map<String, Object> jsInterfaces = new HashMap<>();
+    /** androidx.webkit's addDocumentStartJavaScript scripts (SupportLibReflectionUtil), run after the interfaces in
+     *  the injection script (macapkSyncInjectionScript), each on its own so one that throws does not stop the next. */
+    private final java.util.List<String> docStartScripts = new java.util.ArrayList<>();
+    // The relay WebView2's proxy goes through (WinApkProxyRelay): listening before the first WebView's first request.
+    static { WinApkProxyRelay.start(); }
     private String url;
     private String originalUrl;
     private String title;
@@ -620,6 +625,19 @@ public class WebView extends android.widget.AbsoluteLayout
         return WebView.class.getClassLoader();
     }
 
+    /** androidx.webkit's ProxyController for every WebView (SupportLibReflectionUtil); host null clears it. */
+    public static void macapkSetProxyOverride(String host, int port) {
+        com.macapk.loader.NativeLog.i("webview", "proxy override " + (host == null ? "cleared" : host + ":" + port));
+        WinApkProxyRelay.set(host, port);
+    }
+
+    /** androidx.webkit's addDocumentStartJavaScript: at document start in every frame, from the next load on. */
+    public void macapkAddDocumentStartScript(String script) {
+        if (script == null || script.isEmpty()) return;
+        synchronized (docStartScripts) { docStartScripts.add(script); }
+        macapkSyncInjectionScript();
+    }
+
     // ----- visual state -----
     public void postVisualStateCallback(long requestId, VisualStateCallback callback) {
         if (callback != null) callback.onComplete(requestId);
@@ -891,6 +909,9 @@ public class WebView extends android.widget.AbsoluteLayout
             }
         }
         sb.append("})();");
+        synchronized (docStartScripts) {
+            for (String script : docStartScripts) sb.append("\ntry{\n").append(script).append("\n}catch(e){console.error(e);}");
+        }
         MacApkWebViewBridge.nativeSetInjectionScript(macapkViewId, sb.toString());
     }
 

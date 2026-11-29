@@ -1,0 +1,78 @@
+# Boots AnantPlay on a Win.apk build in the runner's desktop session and keeps what it showed: screenshots, the
+# runtime's log and the view dumps. A quick look at how far AnantPlay gets on Windows, no build of our own needed.
+name: AnantPlay trial
+
+on:
+  workflow_dispatch:
+    inputs:
+      winapk:
+        description: 'Win.apk release to run on (israel2176/win.apk)'
+        default: 'v1.0.0-beta'
+      anantplay:
+        description: 'AnantPlay release tag (empty: the newest)'
+        default: ''
+      seconds:
+        description: 'How long to let it run'
+        default: '120'
+
+jobs:
+  trial:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Fetch Win.apk and AnantPlay, with a Windows WARP helper in the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${{ inputs.winapk }}" -R israel2176/win.apk -p Win.apk-windows-x64.zip
+          unzip -q Win.apk-windows-x64.zip
+          ver="${{ inputs.anantplay }}"
+          [ -n "$ver" ] || ver=$(gh release view -R AnantPlay/android --json tagName -q .tagName)
+          gh release download "$ver" -R AnantPlay/android -p "AnantPlay-TV-$ver.apk" -O AnantPlay.apk
+          git clone -q --depth 1 --branch "$ver" https://github.com/AnantPlay/android android
+          mkdir -p lib/x86_64
+          (cd android/warp && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o ../../lib/x86_64/libwarp.so .)
+          python -c "import zipfile; zipfile.ZipFile('AnantPlay.apk', 'a').write('lib/x86_64/libwarp.so', compress_type=zipfile.ZIP_STORED)"
+          ls -l AnantPlay.apk lib/x86_64/libwarp.so
+      - name: Run it and take screenshots
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$PWD\out\$name.png")
+          }
+          New-Item -ItemType Directory out, appdata | Out-Null
+          $env:WINAPK_DUMP_VIEWS = '1'
+          $p = Start-Process -PassThru -FilePath "$PWD\Win.apk\bin\winapk-runtime.exe" `
+            -ArgumentList '--apk', "$PWD\AnantPlay.apk", '--data', "$PWD\appdata" `
+            -RedirectStandardOutput out\stdout.log -RedirectStandardError out\run.log
+          $total = [int]'${{ inputs.seconds }}'
+          for ($t = 15; $t -le $total; $t += 15) {
+            Start-Sleep 15
+            Shot ("t{0:d3}" -f $t)
+            if ($p.HasExited) { "runtime exited with $($p.ExitCode) after $t s"; break }
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          Get-Process | Where-Object { $_.Path -like "$PWD*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+      - name: What the log says
+        if: always()
+        run: |
+          grep -a -n -i -E "warp|exception|error|fatal|NoSuch|frames presented" out/run.log | grep -v viewdump | head -150 || true
+          echo; grep -a -c viewdump out/run.log || true
+          grep -a viewdump out/run.log | tail -40 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anantplay-trial
+          path: |
+            out
+            appdata/**/*.log

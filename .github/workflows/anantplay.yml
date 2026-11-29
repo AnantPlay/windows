@@ -54,8 +54,9 @@ jobs:
           ver="${{ inputs.anantplay }}"
           [ -n "$ver" ] || ver=$(gh release view -R AnantPlay/android --json tagName -q .tagName | sed 's/^v//')
           echo "VER=$ver" >> "$GITHUB_ENV"
-          mkdir -p build/anantplay/lib/x86_64
-          cd build/anantplay
+          # Not under build/: the runtime's build steps clear what they do not know there
+          mkdir -p apk/lib/x86_64
+          cd apk
           gh release download "v$ver" -R AnantPlay/android -p "AnantPlay-TV-v$ver.apk" -O AnantPlay.apk
           git clone -q --depth 1 --branch "v$ver" https://github.com/AnantPlay/android android
           (cd android/warp && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o ../../lib/x86_64/libwarp.so .)
@@ -99,7 +100,7 @@ jobs:
           windows/scripts/stage_runtime.sh build Win.apk
           windows/scripts/bake_jre.sh "$JAVA_HOME" Win.apk/lib Win.apk/jre
           test -f Win.apk/jre/bin/server/jvm.dll
-          anantplay/build.sh Win.apk build/anantplay/AnantPlay.apk "$VER"
+          anantplay/build.sh Win.apk apk/AnantPlay.apk "$VER"
       - name: Build the installer
         shell: pwsh
         run: |

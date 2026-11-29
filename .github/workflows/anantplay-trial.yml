@@ -1,19 +1,30 @@
-# Boots AnantPlay on a Win.apk build in the runner's desktop session and keeps what it showed: screenshots, the
-# runtime's log and the view dumps. A quick look at how far AnantPlay gets on Windows, no build of our own needed.
+# Starts AnantPlay in the runner's desktop session, clicks where it is told, and keeps what it showed: screenshots
+# and the log. Either a build of this repository (the installer from an "AnantPlay for Windows" run) or, without one,
+# a Win.apk release with an AnantPlay release in it, for a quick look without a build.
+#
+# Steps: "<second> click <x> <y>", "<second> wheel <x> <y> <notches>" or "<second> key <SendKeys text>", separated by
+# ";", in screen pixels of the 1024x768 runner screen; a screenshot follows each step.
+# Example: "40 click 200 330; 60 key {ESC}"
 name: AnantPlay trial
 
 on:
   workflow_dispatch:
     inputs:
-      winapk:
-        description: 'Win.apk release to run on (israel2176/win.apk)'
-        default: 'v1.0.0-beta'
-      anantplay:
-        description: 'AnantPlay release tag (empty: the newest)'
+      run:
+        description: 'An "AnantPlay for Windows" run id to take the installer from (empty: a Win.apk release)'
+        default: ''
+      steps:
+        description: 'Clicks and keys, e.g. "40 click 200 330; 60 key {ESC}"'
         default: ''
       seconds:
         description: 'How long to let it run'
         default: '120'
+      winapk:
+        description: 'Win.apk release to run on, without a run id (israel2176/win.apk)'
+        default: 'v1.0.0-beta'
+      anantplay:
+        description: 'AnantPlay release tag, without a run id (empty: the newest)'
+        default: ''
 
 jobs:
   trial:
@@ -23,10 +34,21 @@ jobs:
         shell: bash
     steps:
       - uses: actions/setup-go@v5
+        if: inputs.run == ''
         with:
           go-version: stable
           cache: false
+      - name: Install the build
+        if: inputs.run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ inputs.run }}" -R "$GITHUB_REPOSITORY" -n anantplay-windows -D setup
+          powershell -Command "Start-Process -Wait setup\build\AnantPlay-Windows-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'"
+          echo "START=$LOCALAPPDATA\\Programs\\AnantPlay\\AnantPlay.exe" >> "$GITHUB_ENV"
+          echo "LOG=$LOCALAPPDATA\\AnantPlay\\anantplay.log" >> "$GITHUB_ENV"
       - name: Fetch Win.apk and AnantPlay, with a Windows WARP helper in the APK
+        if: inputs.run == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -39,40 +61,57 @@ jobs:
           mkdir -p lib/x86_64
           (cd android/warp && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o ../../lib/x86_64/libwarp.so .)
           python -c "import zipfile; zipfile.ZipFile('AnantPlay.apk', 'a').write('lib/x86_64/libwarp.so', compress_type=zipfile.ZIP_STORED)"
-          ls -l AnantPlay.apk lib/x86_64/libwarp.so
-      - name: Run it and take screenshots
+          mkdir -p appdata
+          echo "START=$(cygpath -w "$PWD/Win.apk/bin/winapk-runtime.exe")" >> "$GITHUB_ENV"
+          echo "ARGS=--apk $(cygpath -w "$PWD/AnantPlay.apk") --data $(cygpath -w "$PWD/appdata")" >> "$GITHUB_ENV"
+          echo "LOG=$(cygpath -w "$PWD/out/run.log")" >> "$GITHUB_ENV"
+      - name: Run it, click, take screenshots
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type -Namespace W -Name U -MemberDefinition @'
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(int f, int dx, int dy, int d, int e);
+          '@
           function Shot($name) {
             $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
             [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
             $bmp.Save("$PWD\out\$name.png")
           }
-          New-Item -ItemType Directory out, appdata | Out-Null
-          $env:WINAPK_DUMP_VIEWS = '1'
-          $p = Start-Process -PassThru -FilePath "$PWD\Win.apk\bin\winapk-runtime.exe" `
-            -ArgumentList '--apk', "$PWD\AnantPlay.apk", '--data', "$PWD\appdata" `
-            -RedirectStandardOutput out\stdout.log -RedirectStandardError out\run.log
+          New-Item -ItemType Directory -Force out | Out-Null
+          if ($env:ARGS) {
+            $p = Start-Process -PassThru $env:START -ArgumentList ($env:ARGS -split ' ') -RedirectStandardError out\run.log -RedirectStandardOutput out\stdout.log
+          } else { Start-Process $env:START }
+          $steps = @("${{ inputs.steps }}" -split ';' | Where-Object { $_.Trim() } | ForEach-Object { ,($_.Trim() -split ' ', 3) })
           $total = [int]'${{ inputs.seconds }}'
-          for ($t = 15; $t -le $total; $t += 15) {
-            Start-Sleep 15
-            Shot ("t{0:d3}" -f $t)
-            if ($p.HasExited) { "runtime exited with $($p.ExitCode) after $t s"; break }
+          $start = Get-Date
+          $next = 15
+          while (((Get-Date) - $start).TotalSeconds -lt $total) {
+            Start-Sleep -Milliseconds 500
+            $now = ((Get-Date) - $start).TotalSeconds
+            foreach ($s in $steps) {
+              if ($s[0] -eq 'done' -or [int]$s[0] -gt $now) { continue }
+              $what = $s[1]; $a = $s[2] -split ' '
+              if ($what -eq 'click') { [W.U]::SetCursorPos([int]$a[0], [int]$a[1]); Start-Sleep -Milliseconds 100; [W.U]::mouse_event(2, 0, 0, 0, 0); [W.U]::mouse_event(4, 0, 0, 0, 0) }
+              elseif ($what -eq 'wheel') { [W.U]::SetCursorPos([int]$a[0], [int]$a[1]); [W.U]::mouse_event(0x800, 0, 0, 120 * [int]$a[2], 0) }
+              elseif ($what -eq 'key') { [System.Windows.Forms.SendKeys]::SendWait($s[2]) }
+              "{0:n0}s: $what $($s[2])" -f $now
+              Start-Sleep 3
+              Shot ("s{0:d3}-{1}" -f [int]$s[0], $what)
+              $s[0] = 'done'
+            }
+            if ($now -ge $next) { Shot ("t{0:d3}" -f $next); $next += 15 }
           }
-          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
-          Get-Process | Where-Object { $_.Path -like "$PWD*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Copy-Item -ErrorAction SilentlyContinue $env:LOG out\
+          Get-Process winapk-runtime, libwarp* -ErrorAction SilentlyContinue | Stop-Process -Force
       - name: What the log says
         if: always()
         run: |
-          grep -a -n -i -E "warp|exception|error|fatal|NoSuch|frames presented" out/run.log | grep -v viewdump | head -150 || true
-          echo; grep -a -c viewdump out/run.log || true
-          grep -a viewdump out/run.log | tail -40 || true
+          f=$(ls out/*.log | grep -v stdout | head -1)
+          grep -a -n -i -E "anantplay|warp|webview|proxy|player|fatal|NoSuch|exception" "$f" | head -150 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: anantplay-trial
-          path: |
-            out
-            appdata/**/*.log
+          path: out

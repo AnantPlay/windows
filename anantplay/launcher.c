@@ -2,19 +2,29 @@
 // in %LOCALAPPDATA%\AnantPlay\data and everything it prints in %LOCALAPPDATA%\AnantPlay\anantplay.log.
 //
 // The APK is the one installed next to this program, or a newer one an earlier launch fetched (update\AnantPlay.apk):
-// AnantPlay updates itself without a new installer (update.ps1) unless a release needs a newer runtime.
-// Build: clang -O2 -municode -mwindows -DANANTPLAY_VERSION=L\"2.26.0\" launcher.c launcher.res -lws2_32 -o AnantPlay.exe
+// AnantPlay updates itself without a new installer unless a release needs a newer runtime. The update check is this
+// program again (AnantPlay.exe --update <data> <version>), in the background, on WinHTTP: an update check that started
+// PowerShell with -ExecutionPolicy Bypass made antivirus programs (Kaspersky) take AnantPlay.exe away as it was written.
+// Build: clang -O2 -municode -mwindows -DANANTPLAY_VERSION=L\"2.26.0\" launcher.c launcher.res
+//        -lws2_32 -lwinhttp -lbcrypt -lshell32 -o AnantPlay.exe
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <windows.h>
+#include <bcrypt.h>
+#include <shellapi.h>
+#include <winhttp.h>
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 #ifndef ANANTPLAY_VERSION
 #define ANANTPLAY_VERSION L"0"  // the version of the APK installed with this program (anantplay/build.sh passes it)
 #endif
 #define RUNTIME_LEVEL 1         // raise when an APK starts to need something new from the runtime installed with it
+#define UPDATE_BASE L"https://github.com/AnantPlay/windows/releases/latest/download"
 
 // a.b.c compared as numbers: <0, 0, >0
 static int vercmp(const wchar_t *a, const wchar_t *b) {
@@ -33,6 +43,16 @@ static void slurp(const wchar_t *path, wchar_t *out, size_t n) {
     if (!fgetws(out, (int) n, f)) out[0] = 0;
     fclose(f);
     out[wcscspn(out, L"\r\n ")] = 0;
+}
+
+// Writes `text` (ASCII) as the whole file.
+static BOOL spit(const wchar_t *path, const char *text) {
+    HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    DWORD done;
+    BOOL ok = WriteFile(f, text, (DWORD) strlen(text), &done, NULL);
+    CloseHandle(f);
+    return ok;
 }
 
 static BOOL exists(const wchar_t *path) { return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES; }
@@ -81,10 +101,197 @@ static void say(HANDLE log, const wchar_t *fmt, ...) {
     if (log && n > 1) WriteFile(log, u, n - 1, &done, NULL);
 }
 
+// ---- the update check ---------------------------------------------------------------------------------------------
+
+// Where a download goes: into memory (up to cap bytes) or a file, with its SHA-256 when `hash` is set.
+typedef struct {
+    char *buf;
+    DWORD len, cap;
+    HANDLE file;
+    BCRYPT_HASH_HANDLE hash;
+} Sink;
+
+// GETs `url` (http or https; redirects are followed, as GitHub's release downloads need) into `sink`. TRUE when the
+// server answered 200 and the whole body arrived.
+static BOOL fetch(const wchar_t *url, DWORD timeoutMs, Sink *sink) {
+    wchar_t host[256], path[2048], extra[2048];
+    URL_COMPONENTS u = {sizeof u};
+    u.lpszHostName = host;
+    u.dwHostNameLength = 256;
+    u.lpszUrlPath = path;
+    u.dwUrlPathLength = 2048;
+    u.lpszExtraInfo = extra;
+    u.dwExtraInfoLength = 2048;
+    if (!WinHttpCrackUrl(url, 0, 0, &u)) return FALSE;
+    if (wcslen(path) + wcslen(extra) >= 2048) return FALSE;
+    wcscat(path, extra);
+    BOOL ok = FALSE;
+    HINTERNET s = WinHttpOpen(L"AnantPlay", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                              WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET c = s ? WinHttpConnect(s, host, u.nPort, 0) : NULL;
+    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                         u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+                    : NULL;
+    if (r) {
+        WinHttpSetTimeouts(r, 15000, 15000, 30000, (int) timeoutMs);
+        DWORD status = 0, size = sizeof status;
+        if (WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(r, NULL) &&
+            WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                                &status, &size, WINHTTP_NO_HEADER_INDEX) &&
+            status == 200) {
+            static char chunk[64 * 1024];
+            DWORD got, done;
+            ok = TRUE;
+            while (ok) {
+                if (!WinHttpReadData(r, chunk, sizeof chunk, &got)) { ok = FALSE; break; }  // cut off half way
+                if (got == 0) break;                                                         // the end
+                if (sink->hash && BCryptHashData(sink->hash, (PUCHAR) chunk, got, 0)) ok = FALSE;
+                if (sink->file) {
+                    if (!WriteFile(sink->file, chunk, got, &done, NULL) || done != got) ok = FALSE;
+                } else if (sink->len + got > sink->cap) {
+                    ok = FALSE;  // a windows-update.txt is a few lines: anything bigger is not one
+                } else {
+                    memcpy(sink->buf + sink->len, chunk, got);
+                    sink->len += got;
+                }
+            }
+        }
+        WinHttpCloseHandle(r);
+    }
+    if (c) WinHttpCloseHandle(c);
+    if (s) WinHttpCloseHandle(s);
+    return ok;
+}
+
+// The value of `key=` in windows-update.txt (hex digits and dots only), or "".
+static void field(const char *text, const char *key, char *out, size_t n) {
+    out[0] = 0;
+    size_t k = strlen(key);
+    for (const char *line = text; *line;) {
+        if (!strncmp(line, key, k) && line[k] == '=') {
+            size_t i = 0;
+            for (const char *v = line + k + 1; i + 1 < n && (isxdigit((unsigned char) *v) || *v == '.'); v++)
+                out[i++] = *v;
+            out[i] = 0;
+            return;
+        }
+        const char *next = strchr(line, '\n');
+        if (!next) return;
+        line = next + 1;
+    }
+}
+
+// AnantPlay.exe --update <data> <current version>: fetches the newest release's windows-update.txt; when it names a
+// newer AnantPlay that this runtime can run, downloads that release's AnantPlay-Windows.apk to <data>\update, checks its
+// SHA-256, and the next launch uses it. A release that needs a newer runtime is told once instead: that takes the new
+// installer. At most one check in 6 hours. ANANTPLAY_UPDATE_URL points it at another folder of release files (to test).
+static int update(const wchar_t *data, const wchar_t *current) {
+    HANDLE log = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (log == INVALID_HANDLE_VALUE) log = NULL;
+    wchar_t base[1024], dir[MAX_PATH], checked[MAX_PATH], told[MAX_PATH], fresh[MAX_PATH], apk[MAX_PATH],
+        verFile[MAX_PATH], url[1200];
+    BOOL testing = GetEnvironmentVariableW(L"ANANTPLAY_UPDATE_URL", base, 1024) > 0;
+    if (!testing) wcscpy(base, UPDATE_BASE);
+    swprintf(dir, MAX_PATH, L"%ls\\update", data);
+    swprintf(checked, MAX_PATH, L"%ls\\checked", dir);
+    swprintf(told, MAX_PATH, L"%ls\\told", dir);
+    swprintf(fresh, MAX_PATH, L"%ls\\new.apk", dir);
+    swprintf(apk, MAX_PATH, L"%ls\\AnantPlay.apk", dir);
+    swprintf(verFile, MAX_PATH, L"%ls\\version", dir);
+    CreateDirectoryW(dir, NULL);
+
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!testing && GetFileAttributesExW(checked, GetFileExInfoStandard, &a)) {
+        FILETIME now;
+        GetSystemTimeAsFileTime(&now);
+        ULONGLONG t = ((ULONGLONG) now.dwHighDateTime << 32 | now.dwLowDateTime) -
+                      ((ULONGLONG) a.ftLastWriteTime.dwHighDateTime << 32 | a.ftLastWriteTime.dwLowDateTime);
+        if (t < 6ULL * 3600 * 10000000) return 0;
+    }
+
+    char text[8192];
+    Sink txt = {text, 0, sizeof text - 1, NULL, NULL};
+    swprintf(url, 1200, L"%ls/windows-update.txt", base);
+    if (!fetch(url, 30000, &txt)) {
+        say(log, L"AnantPlay update: no answer from %ls\r\n", base);
+        return 0;
+    }
+    text[txt.len] = 0;
+    spit(checked, "");
+    char version[32], runtime[16], sha[80];
+    field(text, "version", version, sizeof version);
+    field(text, "runtime", runtime, sizeof runtime);
+    field(text, "sha256", sha, sizeof sha);
+    if (!version[0] || strlen(sha) != 64) {
+        say(log, L"AnantPlay update: the release has no usable windows-update.txt\r\n");
+        return 0;
+    }
+    wchar_t v[32];
+    MultiByteToWideChar(CP_ACP, 0, version, -1, v, 32);
+    if (vercmp(v, current) <= 0) return 0;
+    if (atoi(runtime) > RUNTIME_LEVEL) {
+        say(log, L"AnantPlay update: %ls needs a newer AnantPlay for Windows (runtime %hs, this one is %d)\r\n", v,
+            runtime, RUNTIME_LEVEL);
+        wchar_t was[32];
+        slurp(told, was, 32);
+        if (!wcscmp(was, v)) return 0;
+        spit(told, version);
+        wchar_t msg[512];
+        swprintf(msg, 512, L"AnantPlay %ls needs a new AnantPlay for Windows.\n\nDownload AnantPlay-Windows-Setup.exe "
+                 L"from github.com/AnantPlay/windows/releases and run it.", v);
+        MessageBoxW(NULL, msg, L"AnantPlay", MB_OK | MB_ICONINFORMATION);
+        return 0;
+    }
+
+    BCRYPT_ALG_HANDLE alg = NULL;
+    Sink file = {NULL, 0, 0, CreateFileW(fresh, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL), NULL};
+    if (file.file == INVALID_HANDLE_VALUE || BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) ||
+        BCryptCreateHash(alg, &file.hash, NULL, 0, NULL, 0, 0)) {
+        say(log, L"AnantPlay update: could not start the download (error %lu)\r\n", GetLastError());
+        if (file.file != INVALID_HANDLE_VALUE) CloseHandle(file.file);
+        if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+        DeleteFileW(fresh);
+        return 0;
+    }
+    swprintf(url, 1200, L"%ls/AnantPlay-Windows.apk", base);
+    BOOL got = fetch(url, 600000, &file);
+    CloseHandle(file.file);
+    UCHAR digest[32];
+    BOOL hashed = !BCryptFinishHash(file.hash, digest, sizeof digest, 0);
+    BCryptDestroyHash(file.hash);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    if (!got || !hashed) {
+        DeleteFileW(fresh);
+        say(log, L"AnantPlay update: the download failed\r\n");
+        return 0;
+    }
+    char hex[65];
+    for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", digest[i]);
+    if (_stricmp(hex, sha)) {
+        DeleteFileW(fresh);
+        say(log, L"AnantPlay update: the download does not match its checksum\r\n");
+        return 0;
+    }
+    if (!MoveFileExW(fresh, apk, MOVEFILE_REPLACE_EXISTING) || !spit(verFile, version)) {
+        say(log, L"AnantPlay update: could not keep the download (error %lu)\r\n", GetLastError());
+        return 0;
+    }
+    say(log, L"AnantPlay update: %ls is ready, used from the next launch\r\n", v);
+    return 0;
+}
+
+// ---- the launch -----------------------------------------------------------------------------------------------------
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR args, int show) {
     (void) inst; (void) prev; (void) args; (void) show;
-    wchar_t dir[MAX_PATH], local[MAX_PATH], data[MAX_PATH], appData[MAX_PATH], logFile[MAX_PATH];
-    if (!GetModuleFileNameW(NULL, dir, MAX_PATH)) return 70;
+    int argc = 0;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc == 4 && !wcscmp(argv[1], L"--update")) return update(argv[2], argv[3]);
+
+    wchar_t self[MAX_PATH], dir[MAX_PATH], local[MAX_PATH], data[MAX_PATH], appData[MAX_PATH], logFile[MAX_PATH];
+    if (!GetModuleFileNameW(NULL, self, MAX_PATH)) return 70;
+    wcscpy(dir, self);
     *wcsrchr(dir, L'\\') = 0;
     if (!GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) return 71;
     swprintf(data, MAX_PATH, L"%ls\\AnantPlay", local);
@@ -138,13 +345,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR args, int show) {
         wcscpy(version, ANANTPLAY_VERSION);
     }
 
-    // The update check, in the background (update.ps1). ANANTPLAY_UPDATE=0 turns it off.
+    // The update check: this program again, in the background. ANANTPLAY_UPDATE=0 turns it off.
     wchar_t off[8] = L"";
     GetEnvironmentVariableW(L"ANANTPLAY_UPDATE", off, 8);
     if (off[0] != L'0') {
         wchar_t cmd[2048];
-        swprintf(cmd, 2048, L"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%ls\\update.ps1\" "
-                 L"\"%ls\" %ls %d", dir, data, version, RUNTIME_LEVEL);
+        swprintf(cmd, 2048, L"\"%ls\" --update \"%ls\" %ls", self, data, version);
         if (!start(cmd, log)) say(log, L"AnantPlay: no update check (error %lu)\r\n", GetLastError());
     }
 

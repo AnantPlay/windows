@@ -1,7 +1,7 @@
 #!/bin/sh
 # Stages AnantPlay for Windows in build/AnantPlay (what anantplay.iss installs) from a staged Win.apk folder: the
-# runtime, AnantPlay.exe (launcher.c), AnantPlay's APK and update.ps1. Also the files an installed copy fetches to
-# update its APK (update.ps1): build/AnantPlay-Windows.apk and build/windows-update.txt.
+# runtime, AnantPlay.exe (launcher.c) and AnantPlay's APK. Also the files an installed copy fetches to update its APK
+# (AnantPlay.exe --update): build/AnantPlay-Windows.apk and build/windows-update.txt.
 #
 # Runs in an MSYS2 CLANG64 shell (clang, windres, zip, sha256sum); .github/workflows/anantplay.yml shows the whole chain.
 # Usage: anantplay/build.sh <staged Win.apk folder> <AnantPlay TV APK with the Windows WARP helper in it> <version>
@@ -15,7 +15,7 @@ rm -rf "$OUT" "$WORK"
 mkdir -p build "$WORK"
 cp -r "$SRC" "$OUT"
 cp "$APK" "$OUT/AnantPlay.apk"
-cp anantplay/update.ps1 LICENSE "$OUT/"
+cp LICENSE "$OUT/"
 cp THIRD_PARTY_NOTICES.txt "$OUT/"
 
 # The launcher, with AnantPlay's icon and its version in the file's details
@@ -25,7 +25,8 @@ EOF
 printf '#define VER_COMMA %d,%d,%d,0\n#define VER_TEXT "%s"\n' "$A" "$B" "$C" "$VER" > "$WORK/ver.h"
 cp anantplay/launcher.rc anantplay/icon.ico "$WORK/"
 (cd "$WORK" && windres -I . launcher.rc -O coff -o launcher.res)
-clang -O2 -Wall -municode -mwindows -DANANTPLAY_VERSION="L\"$VER\"" anantplay/launcher.c "$WORK/launcher.res" -lws2_32 -o "$OUT/AnantPlay.exe"
+clang -O2 -Wall -municode -mwindows -DANANTPLAY_VERSION="L\"$VER\"" anantplay/launcher.c "$WORK/launcher.res" \
+  -lws2_32 -lwinhttp -lbcrypt -lshell32 -o "$OUT/AnantPlay.exe"
 echo "Staged: $OUT ($(du -sh "$OUT" | cut -f1))"
 
 cp "$APK" build/AnantPlay-Windows.apk

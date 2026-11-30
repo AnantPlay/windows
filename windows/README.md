@@ -2464,6 +2464,14 @@ every such change is listed here:
   always does. Apps that start their camera preview only after that
   `surfaceChanged` waited forever.
   Not Windows-specific.
+- `runtime/java/android/webkit/MacApkWebViewBridge.java` and `WebView.java`: a page's new window
+  (`window.open`, a `target=_blank` link) with `WebSettings.setSupportMultipleWindows(true)` goes to
+  `WebChromeClient.onCreateWindow` (`EV_CREATE_WINDOW`; `nativeApplySettings` carries the setting),
+  and its address is the first navigation of the WebView the app puts in the `WebViewTransport`
+  (`macapkOpenWindow`: its `shouldOverrideUrlLoading`, then `loadUrl`). Before, every new window's
+  page loaded in the opener's view, so an app's pop-up rules (AnantPlay's ad check, a channel a sports
+  page opens in a pop-up) never ran. Differs from Android: a window that gets its address only later
+  (`window.open()` and then `location=`) is not followed.
 - `runtime/java/android/webkit/MacApkWebViewBridge.java` and `WebView.java`:
   `macapkWantsIntercept` / `macapkInterceptRequest`, through which an engine
   that can hold a request open (`windows/host/native_webview.cpp`, WebView2's

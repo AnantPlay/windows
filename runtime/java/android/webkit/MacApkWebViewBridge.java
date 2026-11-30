@@ -55,6 +55,10 @@ final class MacApkWebViewBridge {
      *  c="<length or -1>\n<mime type>". It goes to DownloadListener.onDownloadStart, as on a
      *  device, where a WebView saves nothing itself. */
     static final int EV_DOWNLOAD = 20;
+    /** A page asked for a new window (window.open, a target=_blank link) while the view's
+     *  WebSettings.supportMultipleWindows() is on: a=url, i=1 when the user's input started it.
+     *  It goes to WebChromeClient.onCreateWindow, as on a device (WebView.macapkDispatchEvent). */
+    static final int EV_CREATE_WINDOW = 21;
 
     // ---- native surface (registered by RegisterWebViewBridgeMethods) ------
     static native boolean nativeAvailable();
@@ -86,8 +90,10 @@ final class MacApkWebViewBridge {
      *  (ARGB), which a translucent page base composites over, as on a device;
      *  known=false when it is not a flat colour we can model. */
     static native void nativeSetBackdrop(int viewId, int argb, boolean known);
+    /** {@code multipleWindows}: WebSettings.supportMultipleWindows(); with it a page's new window is
+     *  the app's (EV_CREATE_WINDOW), without it the window's page loads in this view. */
     static native void nativeApplySettings(int viewId, boolean jsEnabled,
-                                           String userAgent);
+                                           String userAgent, boolean multipleWindows);
     /** File access for this view (2026-10-02). {@code fromFileUrls}:
      *  WebSettings.setAllowFileAccessFromFileURLs / setAllowUniversalAccessFromFileURLs
      *  (either one; universal implies file-from-file in Chromium too) -> the WKWebView's

@@ -87,6 +87,7 @@ public class WebView extends android.widget.AbsoluteLayout
     // The last settings snapshot applied, so loads pick up setting changes.
     private boolean macapkLastJsEnabled;
     private String macapkLastUa;
+    private boolean macapkLastMultipleWindows;   // the native view starts without it
     /** Last file-access answers sent to the peer (see macapkFileUrlAccess). */
     private boolean macapkLastFileUrlAccess;
     /** Whether the native view was created with universal file access
@@ -798,6 +799,8 @@ public class WebView extends android.widget.AbsoluteLayout
         MacApkWebViewBridge.nativeCreate(macapkViewId, MacApkWebViewBridge.dataStoreKey(pkg),
                                          macapkLastUa, macapkLastJsEnabled);
         macapkPeerCreated = true;
+        // What the create does not carry (supportMultipleWindows, set before the first load as apps do)
+        macapkApplySettingsIfChanged();
         // A draw made before the peer existed punched no hole (onDraw gates on
         // macapkPeerCreated), and a host that keeps that recording (Compose's
         // AndroidView) draws it again only when told; the page now has content
@@ -835,11 +838,14 @@ public class WebView extends android.widget.AbsoluteLayout
     private void macapkApplySettingsIfChanged() {
         boolean js = settings.getJavaScriptEnabled();
         String ua = settings.getUserAgentString();
+        boolean multi = settings.supportMultipleWindows();
         if (js != macapkLastJsEnabled
-                || (ua != null && !ua.equals(macapkLastUa))) {
+                || (ua != null && !ua.equals(macapkLastUa))
+                || multi != macapkLastMultipleWindows) {
             macapkLastJsEnabled = js;
             macapkLastUa = ua;
-            MacApkWebViewBridge.nativeApplySettings(macapkViewId, js, ua);
+            macapkLastMultipleWindows = multi;
+            MacApkWebViewBridge.nativeApplySettings(macapkViewId, js, ua, multi);
         }
         if (!macapkWarnedUniversalLate
                 && settings.getAllowUniversalAccessFromFileURLs() != macapkCreatedUniversal) {
@@ -1664,6 +1670,28 @@ public class WebView extends android.widget.AbsoluteLayout
                             new WebResourceResponse("text/html", "UTF-8", null));
                 }
                 break;
+            case MacApkWebViewBridge.EV_CREATE_WINDOW: {
+                // AOSP: with setSupportMultipleWindows(true) a page's new window goes to
+                // WebChromeClient.onCreateWindow(view, isDialog, isUserGesture, resultMsg); an app that
+                // takes it sets a WebView in resultMsg's WebViewTransport and sends the message, and the
+                // window's page loads in that WebView. Unhandled (the default returns false), the window
+                // is dropped. WebView2 cannot move its new window into a view made afterwards, so the
+                // window's address is that WebView's first navigation: its WebViewClient is asked
+                // (shouldOverrideUrlLoading), and the page loads there unless it says no. A window that
+                // only gets an address later (window.open() and then location=...) is not followed.
+                final String url = a;
+                final boolean gesture = i != 0;
+                if (chrome == null || url == null || url.isEmpty()) break;
+                final WebViewTransport transport = new WebViewTransport();
+                android.os.Handler opener = new android.os.Handler(android.os.Looper.myLooper()) {
+                    @Override public void handleMessage(android.os.Message m) {
+                        WebView target = transport.getWebView();
+                        if (target != null && target != WebView.this) target.macapkOpenWindow(url, gesture);
+                    }
+                };
+                chrome.onCreateWindow(this, false, gesture, opener.obtainMessage(0, transport));
+                break;
+            }
             case MacApkWebViewBridge.EV_DOWNLOAD:
                 // AwContentsClientBridge: the download goes to the app's DownloadListener,
                 // with the view's user agent; with none, nothing happens.
@@ -1704,6 +1732,15 @@ public class WebView extends android.widget.AbsoluteLayout
             @Override public Map<String, String> getRequestHeaders() { return headers; }
         };
         return client.shouldInterceptRequest(this, req);
+    }
+
+    /** A new window's page, in this WebView an app gave onCreateWindow's WebViewTransport. */
+    void macapkOpenWindow(String url, boolean gesture) {
+        WebViewClient c = webViewClient;
+        if (c != null && c.shouldOverrideUrlLoading(this, macapkMakeRequest(url, "GET", gesture ? "main,gesture" : "main"))) {
+            return;
+        }
+        loadUrl(url);
     }
 
     private WebResourceRequest macapkMakeRequest(String reqUrl, String method,

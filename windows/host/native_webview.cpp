@@ -97,6 +97,7 @@ enum {
     EV_HTTP_ERROR = 15,
     EV_CLOSE_WINDOW = 16,
     EV_DOWNLOAD = 20,
+    EV_CREATE_WINDOW = 21,
 };
 
 constexpr wchar_t kHostClass[] = L"WinApkWebViewHost";
@@ -211,6 +212,7 @@ struct View {
     // settings
     bool js = true;
     std::wstring ua;
+    bool multi_windows = false;  // WebSettings.supportMultipleWindows(): a new window is the app's
     bool have_base = false;
     COREWEBVIEW2_COLOR base{255, 255, 255, 255};
     // geometry, in the app's surface pixels
@@ -998,15 +1000,23 @@ void hook(View* v) {
         wv2::handler<ICoreWebView2NewWindowRequestedEventHandler>(
             IID_ICoreWebView2NewWindowRequestedEventHandler,
             [id](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* a) -> HRESULT {
-                // WebSettings.setSupportMultipleWindows(false), the default: a
-                // new window's URL loads in this view.
                 a->put_Handled(TRUE);
                 LPWSTR raw = nullptr;
                 a->get_Uri(&raw);
                 const std::wstring uri = wv2::take_co_string(raw);
-                if (View* v = find_view(id)) {
-                    if (!uri.empty()) v->wv->Navigate(uri.c_str());
+                View* v = find_view(id);
+                if (!v) return S_OK;
+                // WebSettings.setSupportMultipleWindows(true): the window is the app's, through
+                // WebChromeClient.onCreateWindow (WebView.macapkDispatchEvent), as on a device. A
+                // pop-up the app drops must not take this view's page away.
+                if (v->multi_windows) {
+                    BOOL user = FALSE;
+                    a->get_IsUserInitiated(&user);
+                    post_event(id, EV_CREATE_WINDOW, guest_url(uri), L"", L"", user ? 1 : 0);
+                    return S_OK;
                 }
+                // The default, setSupportMultipleWindows(false): the new window's URL loads in this view.
+                if (!uri.empty()) v->wv->Navigate(uri.c_str());
                 return S_OK;
             })
             .get(),
@@ -1581,14 +1591,15 @@ void JNICALL Wv_nativeSetBackgroundColor(JNIEnv*, jclass, jint id, jint argb) {
 
 void JNICALL Wv_nativeSetBackdrop(JNIEnv*, jclass, jint, jint, jboolean) {}
 
-void JNICALL Wv_nativeApplySettings(JNIEnv* env, jclass, jint id, jboolean js, jstring ua) {
+void JNICALL Wv_nativeApplySettings(JNIEnv* env, jclass, jint id, jboolean js, jstring ua, jboolean multi) {
     const std::wstring agent = wv2::from_jstring(env, ua);
-    const bool script = js == JNI_TRUE;
+    const bool script = js == JNI_TRUE, windows = multi == JNI_TRUE;
     wv2::post([=] {
         View* v = find_view(id);
         if (!v) return;
         v->js = script;
         if (!agent.empty()) v->ua = agent;
+        v->multi_windows = windows;
         if (v->wv) apply_settings(v);
     });
 }
@@ -1861,7 +1872,7 @@ const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kCls, "nativeSetOccluders", "(I[I)V", Wv_nativeSetOccluders),
     WINAPK_HOST_NATIVE(kCls, "nativeSetBackgroundColor", "(II)V", Wv_nativeSetBackgroundColor),
     WINAPK_HOST_NATIVE(kCls, "nativeSetBackdrop", "(IIZ)V", Wv_nativeSetBackdrop),
-    WINAPK_HOST_NATIVE(kCls, "nativeApplySettings", "(IZLjava/lang/String;)V", Wv_nativeApplySettings),
+    WINAPK_HOST_NATIVE(kCls, "nativeApplySettings", "(IZLjava/lang/String;Z)V", Wv_nativeApplySettings),
     WINAPK_HOST_NATIVE(kCls, "nativeSetFileUrlAccess", "(IZLjava/lang/String;)V", Wv_nativeSetFileUrlAccess),
     WINAPK_HOST_NATIVE(kCls, "nativeLoadUrl", "(ILjava/lang/String;[Ljava/lang/String;)V", Wv_nativeLoadUrl),
     WINAPK_HOST_NATIVE(kCls, "nativeLoadData",

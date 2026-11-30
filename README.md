@@ -48,8 +48,11 @@ run the same steps in an MSYS2 CLANG64 shell.
   `%LOCALAPPDATA%\AnantPlay\data`, log in `%LOCALAPPDATA%\AnantPlay\anantplay.log`, and points WebView2 at the
   runtime's proxy relay (`runtime/java/android/webkit/WinApkProxyRelay.java`) so AnantPlay can move its pages between
   WARP and a direct connection.
-- `anantplay/update.ps1` is the update check. Raise `RUNTIME_LEVEL` in `launcher.c` when an APK starts to need
-  something new from the runtime: installed copies then ask for the new installer instead of updating the APK.
+- The update check is `AnantPlay.exe --update` (in `launcher.c`, on WinHTTP), started in the background at each
+  launch, at most one check in 6 hours. It is not a PowerShell script: a launcher that started PowerShell with
+  `-ExecutionPolicy Bypass` was taken away by Kaspersky as it was written to disk. Raise `RUNTIME_LEVEL` in
+  `launcher.c` when an APK starts to need something new from the runtime: installed copies then ask for the new
+  installer instead of updating the APK.
 - `.github/workflows/anantplay-trial.yml` boots an AnantPlay release on a Win.apk release in CI, for a quick look
   without a build.
 

@@ -1,5 +1,5 @@
 ; AnantPlay for Windows' installer (Inno Setup): the folder anantplay/build.sh stages (Win.apk's runtime, AnantPlay.exe,
-; AnantPlay.apk, update.ps1), for the current user, no administrator needed. AnantPlay's data (%LOCALAPPDATA%\AnantPlay)
+; AnantPlay.apk), for the current user, no administrator needed. AnantPlay's data (%LOCALAPPDATA%\AnantPlay)
 ; stays when it is uninstalled.
 #ifndef SourceDir
   #error Pass /DSourceDir=<the folder anantplay/build.sh staged>
@@ -38,6 +38,8 @@ Name: desktopicon; Description: "Put AnantPlay on the desktop"
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\jre"
 Type: files; Name: "{app}\bin\tools\framework-res.apk"
+; the update check is AnantPlay.exe itself now (an older install's PowerShell one)
+Type: files; Name: "{app}\update.ps1"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion createallsubdirs

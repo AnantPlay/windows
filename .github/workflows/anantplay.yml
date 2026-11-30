@@ -30,9 +30,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      # The WARP helper's Windows build needs Go 1.27 or later: a Go 1.26.0 build never hears WARP's handshake answers on
+      # Windows (WARP stays off). Pinned, not "stable", so a release is built with a Go that was checked.
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version: '1.27'
           cache: false
       - uses: msys2/setup-msys2@v2
         with:

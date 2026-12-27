@@ -1700,6 +1700,20 @@ DWORD WINAPI ui_thread(void* param) {
                                  nullptr);
     }
     if (g_hwnd && !g_embed_parent) {
+        // AnantPlay is dark: a dark title bar, on Windows 11 in the app's own
+        // colour, set before the first show so it never flashes white. Older
+        // Windows refuses the attributes it does not know.
+        if (const HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+            using SetAttribute = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+            if (const auto set = reinterpret_cast<SetAttribute>(GetProcAddress(dwm, "DwmSetWindowAttribute"))) {
+                const BOOL dark = TRUE;
+                const COLORREF bar = RGB(0x0E, 0x0C, 0x13), text = RGB(0xFF, 0xFF, 0xFF);
+                set(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+                set(g_hwnd, 34 /* DWMWA_BORDER_COLOR */, &bar, sizeof(bar));
+                set(g_hwnd, 35 /* DWMWA_CAPTION_COLOR */, &bar, sizeof(bar));
+                set(g_hwnd, 36 /* DWMWA_TEXT_COLOR */, &text, sizeof(text));
+            }
+        }
         // CW_USEDEFAULT cascades the window down the primary monitor. It
         // opens on the monitor the plan was made for (where the user started
         // the app), wholly inside its work area.

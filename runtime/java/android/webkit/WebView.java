@@ -1229,6 +1229,15 @@ public class WebView extends android.widget.AbsoluteLayout
                     child = g;
                     p = g.getParent();
                 }
+                // One of the app's views covers all of it: that rect alone. A
+                // whole-view rect with others after it means a modal window
+                // to a host that shows the page above the canvas (Windows).
+                for (android.graphics.Rect r : out) {
+                    if (!r.contains(wv)) continue;
+                    out.clear();
+                    out.add(new android.graphics.Rect(wv));
+                    break;
+                }
             }
             next = new int[out.size() * 4];
             for (int i = 0; i < out.size(); i++) {

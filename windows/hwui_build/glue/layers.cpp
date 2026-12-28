@@ -899,7 +899,11 @@ void windowSurfaceDestroyed(EGLSurface surface) {
 extern "C" {
 
 void ANativeWindow_acquire(ANativeWindow* w) { from(w)->refs.fetch_add(1); }
-void ANativeWindow_release(ANativeWindow* w) { layer_unref(from(w)); }
+// Null for a Surface with no layer here (a SurfaceView's video): HardwareRenderer's copySurfaceInto (PixelCopy) releases
+// what ANativeWindow_fromSurface gave it without asking.
+void ANativeWindow_release(ANativeWindow* w) {
+    if (w) layer_unref(from(w));
+}
 int32_t ANativeWindow_getWidth(ANativeWindow* w) { return from(w)->width; }
 int32_t ANativeWindow_getHeight(ANativeWindow* w) { return from(w)->height; }
 int32_t ANativeWindow_getFormat(ANativeWindow*) { return AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM; }

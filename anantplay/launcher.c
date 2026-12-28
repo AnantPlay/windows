@@ -213,9 +213,14 @@ static int update(const wchar_t *data, const wchar_t *current) {
     char text[8192];
     Sink txt = {text, 0, sizeof text - 1, NULL, NULL};
     swprintf(url, 1200, L"%ls/windows-update.txt", base);
-    if (!fetch(url, 30000, &txt)) {
-        say(log, L"AnantPlay update: no answer from %ls\r\n", base);
-        return 0;
+    // A download host has several addresses and WinHTTP may only try the first: one that is dead on this network failed
+    // every check. Asked again a little later, the list comes in another order.
+    for (int left = testing ? 0 : 5; !fetch(url, 30000, &txt); left--, txt.len = 0) {
+        if (left == 0) {
+            say(log, L"AnantPlay update: no answer from %ls\r\n", base);
+            return 0;
+        }
+        Sleep(60000);
     }
     text[txt.len] = 0;
     spit(checked, "");
@@ -255,7 +260,7 @@ static int update(const wchar_t *data, const wchar_t *current) {
         return 0;
     }
     swprintf(url, 1200, L"%ls/AnantPlay-Windows.apk", base);
-    BOOL got = fetch(url, 600000, &file);
+    BOOL got = fetch(url, 600000, &file);  // the same host, just reached
     CloseHandle(file.file);
     UCHAR digest[32];
     BOOL hashed = !BCryptFinishHash(file.hash, digest, sizeof digest, 0);

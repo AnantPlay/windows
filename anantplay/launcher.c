@@ -141,11 +141,18 @@ static BOOL fetch(const wchar_t *url, DWORD timeoutMs, Sink *sink) {
                                 &status, &size, WINHTTP_NO_HEADER_INDEX) &&
             status == 200) {
             static char chunk[64 * 1024];
-            DWORD got, done;
+            DWORD got, done, length = 0, total = 0;
+            size = sizeof length;
+            BOOL sized = WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                             WINHTTP_HEADER_NAME_BY_INDEX, &length, &size, WINHTTP_NO_HEADER_INDEX);
             ok = TRUE;
             while (ok) {
-                if (!WinHttpReadData(r, chunk, sizeof chunk, &got)) { ok = FALSE; break; }  // cut off half way
-                if (got == 0) break;                                                         // the end
+                if (!WinHttpReadData(r, chunk, sizeof chunk, &got)) { ok = FALSE; break; }
+                if (got == 0) {  // the end, or cut off half way: WinHTTP says the same for both
+                    ok = !sized || total == length;
+                    break;
+                }
+                total += got;
                 if (sink->hash && BCryptHashData(sink->hash, (PUCHAR) chunk, got, 0)) ok = FALSE;
                 if (sink->file) {
                     if (!WriteFile(sink->file, chunk, got, &done, NULL) || done != got) ok = FALSE;
@@ -162,6 +169,23 @@ static BOOL fetch(const wchar_t *url, DWORD timeoutMs, Sink *sink) {
     if (c) WinHttpCloseHandle(c);
     if (s) WinHttpCloseHandle(s);
     return ok;
+}
+
+// fetch, up to 6 times: a download host has several addresses, and one that is dead on this network failed the whole
+// request when it came first. The next lookup gives them in another order.
+static BOOL fetchRetry(const wchar_t *url, DWORD timeoutMs, Sink *sink) {
+    for (int left = 5; !fetch(url, timeoutMs, sink); left--) {
+        if (left == 0) return FALSE;
+        Sleep(3000);
+        sink->len = 0;  // from the start again
+        if (sink->file) {
+            SetFilePointer(sink->file, 0, NULL, FILE_BEGIN);
+            SetEndOfFile(sink->file);
+        }
+        UCHAR half[32];
+        if (sink->hash) BCryptFinishHash(sink->hash, half, sizeof half, 0);  // a reusable hash: this empties it
+    }
+    return TRUE;
 }
 
 // The value of `key=` in windows-update.txt (hex digits and dots only), or "".
@@ -213,14 +237,9 @@ static int update(const wchar_t *data, const wchar_t *current) {
     char text[8192];
     Sink txt = {text, 0, sizeof text - 1, NULL, NULL};
     swprintf(url, 1200, L"%ls/windows-update.txt", base);
-    // A download host has several addresses and WinHTTP may only try the first: one that is dead on this network failed
-    // every check. Asked again a little later, the list comes in another order.
-    for (int left = testing ? 0 : 5; !fetch(url, 30000, &txt); left--, txt.len = 0) {
-        if (left == 0) {
-            say(log, L"AnantPlay update: no answer from %ls\r\n", base);
-            return 0;
-        }
-        Sleep(60000);
+    if (!fetchRetry(url, 30000, &txt)) {
+        say(log, L"AnantPlay update: no answer from %ls\r\n", base);
+        return 0;
     }
     text[txt.len] = 0;
     spit(checked, "");
@@ -252,7 +271,7 @@ static int update(const wchar_t *data, const wchar_t *current) {
     BCRYPT_ALG_HANDLE alg = NULL;
     Sink file = {NULL, 0, 0, CreateFileW(fresh, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL), NULL};
     if (file.file == INVALID_HANDLE_VALUE || BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) ||
-        BCryptCreateHash(alg, &file.hash, NULL, 0, NULL, 0, 0)) {
+        BCryptCreateHash(alg, &file.hash, NULL, 0, NULL, 0, BCRYPT_HASH_REUSABLE_FLAG)) {
         say(log, L"AnantPlay update: could not start the download (error %lu)\r\n", GetLastError());
         if (file.file != INVALID_HANDLE_VALUE) CloseHandle(file.file);
         if (alg) BCryptCloseAlgorithmProvider(alg, 0);
@@ -260,7 +279,7 @@ static int update(const wchar_t *data, const wchar_t *current) {
         return 0;
     }
     swprintf(url, 1200, L"%ls/AnantPlay-Windows.apk", base);
-    BOOL got = fetch(url, 600000, &file);  // the same host, just reached
+    BOOL got = fetchRetry(url, 600000, &file);
     CloseHandle(file.file);
     UCHAR digest[32];
     BOOL hashed = !BCryptFinishHash(file.hash, digest, sizeof digest, 0);
@@ -268,6 +287,7 @@ static int update(const wchar_t *data, const wchar_t *current) {
     BCryptCloseAlgorithmProvider(alg, 0);
     if (!got || !hashed) {
         DeleteFileW(fresh);
+        DeleteFileW(checked);  // the next launch tries again, not the one 6 hours from now
         say(log, L"AnantPlay update: the download failed\r\n");
         return 0;
     }
